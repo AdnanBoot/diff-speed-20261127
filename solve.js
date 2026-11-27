@@ -270,70 +270,7 @@ function computeEditRuns(aSrc, aOff, oldLen, bSrc, bOff, newLen) {
   let k = finalK;
   let x = finalOldPos;
 
-  // If d > FULL_TRACE_LIMIT, replay from checkpoints in blocks of CKPT_STEP.
-  if (d > FULL_TRACE_LIMIT) {
-    const blockRows = new Array(CKPT_STEP);
-    while (d > FULL_TRACE_LIMIT) {
-      const ckptIdx = Math.floor((d - 1 - FULL_TRACE_LIMIT) / CKPT_STEP);
-      const baseD = FULL_TRACE_LIMIT + ckptIdx * CKPT_STEP;
-      const ckptRow = ckpts[ckptIdx];
-      let bPrev = ckptRow;
-      const steps = d - 1 - baseD;
-      for (let s = 1; s <= steps; s++) {
-        const sd = baseD + s;
-        const bCur = new Int32Array(sd + 1);
-        stepRow(a, oldLen, b, newLen, bPrev, bCur, sd);
-        blockRows[s] = bCur;
-        bPrev = bCur;
-      }
-      blockRows[0] = ckptRow;
-
-      while (d > baseD) {
-        const prevRowLocal = blockRows[d - 1 - baseD];
-        const removeOldPos = k > -d ? prevRowLocal[(k - 1 + d - 1) >> 1] : UNDEF;
-        const addOldPos = k < d ? prevRowLocal[(k + 1 + d - 1) >> 1] : UNDEF;
-
-        const validRemove = removeOldPos !== UNDEF && removeOldPos + 1 < oldLen;
-        const validAdd = addOldPos !== UNDEF && addOldPos - k < newLen;
-
-        const byDeletion = validRemove ? removeOldPos + 1 : UNDEF;
-        const byInsertion = validAdd ? addOldPos : UNDEF;
-
-        const isDelete = byDeletion >= byInsertion;
-        const xPre = isDelete ? byDeletion : byInsertion;
-        const snakeLen = x - xPre;
-        if (snakeLen > 0) {
-          revKinds[revLen] = KEEP;
-          revCounts[revLen] = snakeLen;
-          revLen++;
-        }
-        if (isDelete) {
-          revKinds[revLen] = DELETE;
-          revCounts[revLen] = 1;
-          revLen++;
-          x = removeOldPos;
-          k = k - 1;
-        } else {
-          revKinds[revLen] = INSERT;
-          revCounts[revLen] = 1;
-          revLen++;
-          x = addOldPos;
-          k = k + 1;
-        }
-        d--;
-      }
-    }
-  }
-
-  while (d > 0) {
-    const base = rowOffArr[d - 1];
-    const sIdx = base >>> SLAB_SHIFT;
-    const sOff = base & SLAB_MASK;
-    const slab = slabs[sIdx];
-
-    const removeOldPos = k > -d ? slab[sOff + ((k - 1 + d - 1) >> 1)] : UNDEF;
-    const addOldPos = k < d ? slab[sOff + ((k + 1 + d - 1) >> 1)] : UNDEF;
-
+  const backtrackStep = (removeOldPos, addOldPos) => {
     const validRemove = removeOldPos !== UNDEF && removeOldPos + 1 < oldLen;
     const validAdd = addOldPos !== UNDEF && addOldPos - k < newLen;
 
@@ -362,6 +299,44 @@ function computeEditRuns(aSrc, aOff, oldLen, bSrc, bOff, newLen) {
       k = k + 1;
     }
     d--;
+  };
+
+  // If d > FULL_TRACE_LIMIT, replay from checkpoints in blocks of CKPT_STEP.
+  if (d > FULL_TRACE_LIMIT) {
+    const blockRows = new Array(CKPT_STEP);
+    while (d > FULL_TRACE_LIMIT) {
+      const ckptIdx = Math.floor((d - 1 - FULL_TRACE_LIMIT) / CKPT_STEP);
+      const baseD = FULL_TRACE_LIMIT + ckptIdx * CKPT_STEP;
+      const ckptRow = ckpts[ckptIdx];
+      let bPrev = ckptRow;
+      const steps = d - 1 - baseD;
+      for (let s = 1; s <= steps; s++) {
+        const sd = baseD + s;
+        const bCur = new Int32Array(sd + 1);
+        stepRow(a, oldLen, b, newLen, bPrev, bCur, sd);
+        blockRows[s] = bCur;
+        bPrev = bCur;
+      }
+      blockRows[0] = ckptRow;
+
+      while (d > baseD) {
+        const prevRowLocal = blockRows[d - 1 - baseD];
+        const removeOldPos = k > -d ? prevRowLocal[(k - 1 + d - 1) >> 1] : UNDEF;
+        const addOldPos = k < d ? prevRowLocal[(k + 1 + d - 1) >> 1] : UNDEF;
+        backtrackStep(removeOldPos, addOldPos);
+      }
+    }
+  }
+
+  while (d > 0) {
+    const base = rowOffArr[d - 1];
+    const sIdx = base >>> SLAB_SHIFT;
+    const sOff = base & SLAB_MASK;
+    const slab = slabs[sIdx];
+
+    const removeOldPos = k > -d ? slab[sOff + ((k - 1 + d - 1) >> 1)] : UNDEF;
+    const addOldPos = k < d ? slab[sOff + ((k + 1 + d - 1) >> 1)] : UNDEF;
+    backtrackStep(removeOldPos, addOldPos);
   }
 
   const initSnake = x + 1;
